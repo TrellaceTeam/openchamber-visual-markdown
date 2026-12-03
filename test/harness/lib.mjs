@@ -89,6 +89,19 @@ export async function waitForEditor(page, timeout = 20000) {
   throw new Error('The editor did not appear.');
 }
 
+/** The page in the tab of a linked file. Waits until its document is on screen. */
+export async function waitForLinked(page, text, timeout = 20000) {
+  const started = Date.now();
+  while (Date.now() - started < timeout) {
+    for (const frame of page.frames().filter((each) => each.url().endsWith('#linked'))) {
+      const shown = await frame.evaluate((wanted) => (document.querySelector('.ProseMirror')?.textContent ?? '').includes(wanted), text).catch(() => false);
+      if (shown) return frame;
+    }
+    await page.waitForTimeout(100);
+  }
+  throw new Error(`No linked file showing ${JSON.stringify(text)} appeared.`);
+}
+
 export const hostState = (page) => page.evaluate(() => JSON.parse(JSON.stringify(window.harness.state)));
 export const save = (page) => page.evaluate(() => window.harness.save());
 export const handoff = (page) => page.evaluate(() => window.harness.handoff());

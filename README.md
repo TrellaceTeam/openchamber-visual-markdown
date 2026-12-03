@@ -13,6 +13,7 @@ Agents write their plans, specs, and notes as Markdown. Visual Markdown shows th
 - **Changes only what you change.** Opening a file never changes it. A save keeps your bullet style, numbering, hand-wrapped lines, blank lines, front matter, and line endings. See [What a save changes](#what-a-save-changes).
 - **Points the agent at a line.** Put the caret on a line, or select a few, and press the @ button. A reference such as `@docs/plan.md#L10-14` goes into the chat box.
 - **Keeps up with the agent.** When something else changes the file, the document reloads and you stay at the same place.
+- **Follows links.** Click a web link to open it in your browser. Click a link to a Markdown file in the project to open it in a tab, where you can read and edit it. Alt+click puts the caret in the link text. See [Linked files](#linked-files).
 - **Looks like the app.** It takes the app's theme, fonts, and code colours, in light and dark. Diagrams use the same colours.
 - **Helps you find things.** An outline, find (Ctrl+F), a link dialog that searches the project's files, and an audit that lists links and pictures pointing at files that don't exist.
 
@@ -45,10 +46,24 @@ OpenChamber asks you to allow one thing: **Read and write project files**. Visua
 - read SVG pictures that a document shows
 - list folders, so the link dialog can search for a file
 - check whether a link or picture points at a file that exists
+- read and save the Markdown files you open from a link
 
-It never writes a file itself. Saving goes through OpenChamber: the app asks the editor for the text and writes it.
+The file you open from the Files panel is saved by OpenChamber: the app asks the editor for the text and writes it. Visual Markdown writes only the files you open in its own tabs, and only when you edit them.
 
 The editor runs in OpenChamber's sandbox and has no network access. It names no outside hosts, so nothing you open in it can be sent anywhere.
+
+## Linked files
+
+OpenChamber has no way for an extension to open another file in the app. So a link to a Markdown file opens in a tab inside Visual Markdown, above the toolbar.
+
+- **It saves by itself.** A linked file is saved about a second after you stop typing, and when you press Ctrl+S, change tabs, close the tab, or click outside it. A dot on the tab means the last change is not on disk yet.
+- **It does not write over other people's work.** Before each save it reads the file again. If something else changed or deleted the file while you were editing, nothing is written, and a bar asks which version to keep. Between that read and the write there is a very short gap in which another program's change could still be lost.
+- **It keeps up with the disk.** If the file changes and you have no edits, the tab shows the new text.
+- **Some files open read only.** A file that mixes line endings or is not valid UTF-8 could not be saved back as it was.
+- **Unsaved text is kept while a choice waits.** It goes into the extension's storage, up to 800 KB for a file, and comes back in its tab when you open the first file again.
+- **The tabs last as long as the page.** OpenChamber reloads the page when the first file changes on disk, and the tabs close. Typing from about the last second before that can be lost.
+
+A link to any other kind of file, or to a file outside the project, copies the path. A link to a heading in another file opens the file at its top.
 
 ## What a save changes
 
@@ -71,7 +86,7 @@ The merge is in [`src/shim/styleMerge.ts`](src/shim/styleMerge.ts).
 
 - **Pictures.** SVG files in the project show. PNG, JPEG, and other picture files, and pictures on the web, show as a label with their alt text and path. OpenChamber hands an extension a project file as text only, and the sandbox has no network.
 - **Adding a picture file.** Pasting or dropping a picture shows a message and changes nothing. To link a picture, paste its path or its web address.
-- **Opening a linked file.** OpenChamber has no way for an extension to open another file. Ctrl+click on a link to a file copies its path. Web links open in your browser.
+- **Opening a linked file that is not Markdown.** OpenChamber has no way for an extension to open another file. Clicking such a link copies its path.
 - **Line breaks.** A single line break in the source shows as a line break, as it does in a GitHub comment. GitHub's file view shows it as a space. The file keeps its own line breaks either way.
 - **Diagrams in a narrow pane.** A diagram shrinks to the width of the pane. Widen the pane to read a large one.
 - **Large files.** On the test PC, a 300 KB file opened in about 2 seconds. A 1 MB file with 12,000 blocks took about 6 seconds, and each keystroke took about a tenth of a second. When you stop typing in a file that size, the page takes up to a second to check the text it will save.
@@ -81,7 +96,7 @@ It has been tested on Windows, in the OpenChamber 2.7.0 desktop app. It has not 
 
 ## Where the editor comes from
 
-The editor is [Markdown Editor for Humans](https://github.com/concretios/markdown-for-humans) by Concret.io, a VS Code extension under the MIT licence. Visual Markdown builds that editor at a pinned version, 0.4.6, with four small patches kept in [`patches/`](patches/). Around it sits a layer of our own in [`src/shim/`](src/shim/), which does the work the VS Code side did: it hands the editor the file, keeps the text a save will write, and passes requests on to OpenChamber.
+The editor is [Markdown Editor for Humans](https://github.com/concretios/markdown-for-humans) by Concret.io, a VS Code extension under the MIT licence. Visual Markdown builds that editor at a pinned version, 0.4.6, with five small patches kept in [`patches/`](patches/). Around it sits a layer of our own in [`src/shim/`](src/shim/), which does the work the VS Code side did: it hands the editor the file, keeps the text a save will write, and passes requests on to OpenChamber.
 
 Visual Markdown is a separate project. Concret.io did not make it and does not endorse it. If you work in VS Code, use their extension.
 

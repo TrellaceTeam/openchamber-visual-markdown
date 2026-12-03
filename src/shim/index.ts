@@ -16,6 +16,7 @@ import { resolveTypographySettings } from '@upstream/shared/typographySettings';
 import { DocumentHost, versionOf } from './documentHost';
 import { FileIndex, relativeFrom, type FileFilters } from './fileIndex';
 import { createImageResolver } from './images';
+import { LINKED_CHANNEL, LINKED_HASH, LinkedTabs } from './linkedTabs';
 import { mermaidThemeFor } from './mermaidTheme';
 import { cleanTarget, documentFolder, hasScheme, resolveProjectPath } from './paths';
 import { buildReference } from './reference';
@@ -55,6 +56,44 @@ const ADD_TO_CHAT: Readonly<Record<string, readonly [label: string, tooltip: str
 const TRANSLATIONS: Readonly<Record<string, string>> = { es: 'es', ja: 'ja', 'pt-br': 'pt-br', pt: 'pt-br', ru: 'ru', 'zh-cn': 'zh-cn', zh: 'zh-cn' };
 
 const host = connectHost();
+
+/** This page is a tab for a linked file, framed by another copy of it. See linkedTabs.ts. */
+const isLinkedPage = window.location.hash === LINKED_HASH;
+let projectDirectory: string | null = null;
+/** The project this page's first file belongs to. The app may open another one later. */
+let homeDirectory: string | null = null;
+const settleHome = (): void => {
+  if (homeDirectory === null && file !== null) homeDirectory = projectDirectory;
+};
+host.onDirectory((next) => {
+  projectDirectory = next;
+  settleHome();
+});
+// Made before the filter below, which stops the messages it needs.
+const linked: LinkedTabs | null =
+  !isLinkedPage && LinkedTabs.available()
+    ? new LinkedTabs({
+        readFile: (path) => host.readFile(path),
+        writeFile: (path, content) => host.writeFile(path, content),
+        stat: (path) => host.stat(path),
+        toast: (kind, message) => toast(kind, message),
+        context: () => context,
+        directory: () => projectDirectory,
+        home: () => homeDirectory,
+        storage: {
+          get: (key) => host.storage.get(key),
+          set: (key, value) => host.storage.set(key, value as never),
+          delete: (key) => host.storage.delete(key),
+          keys: () => host.storage.keys(),
+        },
+        mainPath: () => {
+          const from = folder();
+          return file === null || from === null ? null : `${from === '' ? '' : `${from}/`}${file.name}`;
+        },
+        mainName: () => file?.name ?? '',
+        mainReadOnly: () => file?.readOnly === true,
+      })
+    : null;
 
 // The editor listens for `message` on window and trusts whatever arrives, since in VS Code
 // only its own host can post there. Here OpenChamber's messages arrive on the same window,
@@ -392,15 +431,28 @@ const openLink = (url: string): void => {
     .catch(() => undefined);
 };
 
-const copyFilePath = (target: string): void => {
+/** Follow a link to a file. Markdown opens in a tab here. Any other file's path is copied. */
+const openFileLink = (target: string): void => {
   if (hasScheme(target)) {
     openLink(target);
     return;
   }
-  const path = resolveProjectPath(folder(), target) ?? cleanTarget(target);
+  const inProject = resolveProjectPath(folder(), target);
+  if (inProject !== null && /\.(md|markdown)$/i.test(inProject)) {
+    if (linked) {
+      void linked.open(inProject);
+      return;
+    }
+    if (isLinkedPage) {
+      // The page that frames this one keeps the tabs.
+      window.parent.postMessage({ channel: LINKED_CHANNEL, type: 'open', path: inProject }, '*');
+      return;
+    }
+  }
+  const path = inProject ?? cleanTarget(target);
   void host
     .writeClipboard(path)
-    .then(() => toast('info', `Copied path: ${path}`))
+    .then(() => toast('info', `Only Markdown files in this project open here. Copied the path: ${path}`))
     .catch(() => undefined);
 };
 
@@ -583,7 +635,7 @@ const fromEditor = (message: EditorMessage): void => {
       return;
     case 'openFileLink':
     case 'openImage':
-      copyFilePath(String(message.path ?? ''));
+      openFileLink(String(message.path ?? ''));
       return;
     case 'showError':
       toast('error', String(message.message ?? 'Something went wrong.'));
@@ -663,6 +715,7 @@ host.onReady((ready) => {
   if (context !== null && context.directory !== ready.directory) fileIndex.reset();
   context = ready;
   applyTheme(ready);
+  linked?.contextChanged();
   void loadEditor();
 });
 
@@ -671,7 +724,10 @@ host.onFileOpen((next) => {
     host.reportFileUnsupported();
     return;
   }
+  const first = file === null;
   file = next;
+  settleHome();
+  if (first) window.setTimeout(() => void linked?.restore(), 0);
   images.reset();
   snapshots.clear();
   tracker = createFileSaveTracker(versionOf(next.content));
@@ -687,6 +743,10 @@ host.onFileOpen((next) => {
 
 host.onFileSnapshot(async () => {
   if (!doc) throw new Error('The file has not finished loading.');
+  // The app may take this page away right after, for example to show the source. Give the
+  // linked files a moment to save first. It never fails this file's own save, and holds it up
+  // by a second and a half at most.
+  if (linked) await Promise.race([linked.saveAll(), new Promise((resolve) => window.setTimeout(resolve, 1500))]);
   let flushed = await flushEditor();
   if (!flushed) {
     await new Promise((resolve) => window.setTimeout(resolve, 250));
@@ -706,6 +766,10 @@ host.onFileSaved((version) => {
   if (doc && written !== undefined) doc.markSaved(written);
   host.reportFileChange({ dirty: tracker.markSaved(version), edited: false });
 });
+
+// A linked file's page saves when the focus leaves it: for another tab, another file or
+// another window. The page around it does not hear about that.
+if (isLinkedPage) window.addEventListener('blur', () => (doc && file?.readOnly !== true ? host.requestFileSave() : undefined));
 
 document.documentElement.dataset.vmVersion = __VM_VERSION__;
 document.documentElement.dataset.vmUpstream = __VM_UPSTREAM__;

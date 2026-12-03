@@ -6,7 +6,7 @@
 // Each check opens a file in a fresh page. A failure prints what differed and the run exits 1.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { handoff, hostState, openFile, outDir, packageRoot, save, withHarness } from './lib.mjs';
+import { handoff, hostState, openFile, outDir, packageRoot, save, waitForLinked, withHarness } from './lib.mjs';
 import { styleCases } from './style-cases.mjs';
 
 const filter = process.argv[2] ?? '';
@@ -94,6 +94,22 @@ const wrapForEditor = (text) => {
 
 /** Wait until the host has been told about a change (the editor sends edits on a short delay). */
 const settle = (page, ms = 900) => page.waitForTimeout(ms);
+
+/** Put the keyboard in a text box of the app around the editor, as the chat box is. */
+const focusChatBox = (page) =>
+  page.evaluate(() => {
+    const box = document.querySelector('#chat') ?? document.body.appendChild(Object.assign(document.createElement('input'), { id: 'chat' }));
+    box.style.cssText = 'position:fixed;bottom:0;left:0;z-index:9';
+    box.focus();
+  });
+
+/** Open a first file that links to a.md, and open a.md in its tab. */
+const openLinked = async (page, server, content) => {
+  const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': content } });
+  await frame.locator('a.markdown-link').first().click();
+  const linked = await waitForLinked(page, content.replace(/^﻿/, '').split(/\r?\n/)[0]);
+  return { frame, linked };
+};
 
 const checks = [
   // --- Opening a file must never change it ------------------------------------------------
@@ -349,6 +365,375 @@ const checks = [
     await settle(page, 400);
     const state = await hostState(page);
     expect(state.opened.includes('https://example.com/page'), `opened ${JSON.stringify(state.opened)}`);
+  }),
+
+  check('links: a plain click opens a web link, Alt+click and selecting text do not', async ({ page, server }) => {
+    const frame = await openFile(page, server, { content: 'See [the long site name](https://example.com/page) now.\n' });
+    const link = frame.locator('a.markdown-link').first();
+    await link.click({ modifiers: ['Alt'] });
+    const box = await link.boundingBox();
+    await page.mouse.move(box.x + 4, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 6, box.y + box.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await settle(page, 300);
+    expect((await hostState(page)).opened.length === 0, 'Alt+click or a selection opened the link');
+    await frame.locator('.ProseMirror').click({ position: { x: 5, y: 200 } });
+    await link.click();
+    await settle(page, 300);
+    const state = await hostState(page);
+    expect(JSON.stringify(state.opened) === '["https://example.com/page"]', `opened ${JSON.stringify(state.opened)}`);
+    expect(state.dirty === false, 'following a link changed the file');
+  }),
+
+  check('links: a file that is not Markdown has its path copied', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'docs/a.md', content: 'See [the map](../maps/map.html).\n', files: { 'maps/map.html': '<p>' } });
+    await frame.locator('a.markdown-link').first().click();
+    await settle(page, 300);
+    const state = await hostState(page);
+    expect(state.clipboard.includes('maps/map.html'), `clipboard ${JSON.stringify(state.clipboard)}`);
+  }),
+
+  check('linked: a Markdown link opens in a tab, edits save to that file only, in its own style', async ({ page, server }) => {
+    const main = '# Main\n\nSee [the notes](../notes/my%20notes.md) now.\n';
+    const notes = '# Notes\r\n\r\n* one\r\n* two\r\n\r\nLast line.\r\n';
+    const frame = await openFile(page, server, { path: 'docs/main.md', content: main, files: { 'notes/my notes.md': notes } });
+    await frame.locator('a.markdown-link').first().click();
+    const linked = await waitForLinked(page, 'Last line.');
+    await settle(page, 1500);
+    expect((await hostState(page)).writes.length === 0, 'opening a linked file wrote it');
+    await typeAtEndOf(page, linked, 'li p', ' more');
+    await settle(page, 2500);
+    const state = await hostState(page);
+    expect(state.files['notes/my notes.md'] === notes.replace('* one', '* one more'), `the linked file is ${JSON.stringify(state.files['notes/my notes.md'])}`);
+    expect(state.writes.every((write) => write.path === 'notes/my notes.md'), `writes ${JSON.stringify(state.writes)}`);
+    expect(state.dirty === false && (await save(page)) === main, 'the first file changed');
+    expect((await frame.locator('.vm-tab.dirty').count()) === 0, 'the tab still shows unsaved changes');
+    await frame.locator('.vm-tab-label').first().click();
+    await frame.locator('a.markdown-link').first().click();
+    expect((await frame.locator('.vm-tab').count()) === 2, 'the same link opened a second tab');
+  }),
+
+  check('linked: a link inside a linked file opens a third tab, and a link back goes to the first', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'docs/main.md', content: '[A](a.md)\n', files: { 'docs/a.md': 'In A. [B](sub/b.md) and [back](main.md)\n', 'docs/sub/b.md': 'In B.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await a.locator('a.markdown-link').first().click();
+    await waitForLinked(page, 'In B.');
+    expect((await frame.locator('.vm-tab').count()) === 3, 'three tabs were expected');
+    await frame.locator('.vm-tab-label').nth(1).click();
+    await a.locator('a.markdown-link').nth(1).click();
+    await settle(page, 300);
+    expect((await frame.locator('.vm-tab.active .vm-tab-label').textContent()) === 'main.md', 'the link back did not go to the first file');
+    await frame.locator('.vm-tab-close').nth(1).click();
+    await frame.locator('.vm-tab-close').first().click();
+    await settle(page, 600);
+    expect((await frame.locator('.vm-tabs').count()) === 0, 'the tab strip stayed after the last tab closed');
+  }),
+
+  check('linked: closing a tab right after typing saves the typing', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await typeAtEndOf(page, a, 'p', ' Typed.');
+    await frame.locator('.vm-tab-close').first().click();
+    await settle(page, 1500);
+    expect((await hostState(page)).files['a.md'] === 'In A. Typed.\n', `file is ${JSON.stringify((await hostState(page)).files['a.md'])}`);
+    expect((await frame.locator('.vm-tab').count()) === 0, 'the tab did not close');
+  }),
+
+  check('linked: a file changed on disk during an edit is not written over until the person says so', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await a.locator('p').first().click();
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Mine.');
+    await settle(page, 2500);
+    let state = await hostState(page);
+    expect(state.writes.length === 0 && state.files['a.md'] === 'The agent wrote this.\n', `the agent's text was written over: ${JSON.stringify(state.files['a.md'])}`);
+    expect(await frame.locator('.vm-linked-bar').isVisible(), 'no choice was shown');
+    await frame.locator('.vm-tab-close').first().click();
+    await settle(page, 600);
+    expect((await frame.locator('.vm-tab').count()) === 2, 'the tab closed and dropped the changes');
+    await page.screenshot({ path: join(outDir, 'linked-conflict.png') });
+    await frame.locator('.vm-linked-choice').nth(1).click();
+    await settle(page, 1000);
+    state = await hostState(page);
+    expect(state.files['a.md'] === 'In A. Mine.\n', `after choosing mine: ${JSON.stringify(state.files['a.md'])}`);
+    expect(!(await frame.locator('.vm-linked-bar').isVisible()), 'the choice stayed');
+  }),
+
+  check('linked: a file changed on disk with no edits shows the new text', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    await waitForLinked(page, 'In A.');
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await waitForLinked(page, 'The agent wrote this.', 15000);
+    expect((await hostState(page)).writes.length === 0, 'reloading wrote the file');
+  }),
+
+  check('linked: a deleted file is not created again unless asked', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await page.evaluate(() => window.harness.setFile('a.md', null));
+    await typeAtEndOf(page, a, 'p', ' Mine.');
+    await settle(page, 2500);
+    expect((await hostState(page)).writes.length === 0, 'the deleted file was written');
+    await frame.locator('.vm-linked-choice').first().click();
+    await settle(page, 400);
+    expect((await frame.locator('.vm-tab').count()) === 0 && (await hostState(page)).writes.length === 0, 'closing without saving did not work');
+  }),
+
+  check('linked: nothing is written once another project is open', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await page.evaluate(() => window.harness.setDirectory('D:\\Projects\\other'));
+    await typeAtEndOf(page, a, 'p', ' Mine.');
+    await settle(page, 2500);
+    expect((await hostState(page)).writes.length === 0, 'a file in the other project was written');
+    expect(await frame.locator('.vm-linked-bar').isVisible(), 'the failed save was not shown');
+  }),
+
+  check('linked: a refused write keeps the changes on screen', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'In A.');
+    await page.evaluate(() => { window.harness.state.refuseWrites = true; });
+    await typeAtEndOf(page, a, 'p', ' Mine.');
+    await settle(page, 2500);
+    expect(await frame.locator('.vm-linked-bar').isVisible(), 'the failed save was not shown');
+    await page.evaluate(() => { window.harness.state.refuseWrites = false; });
+    await frame.locator('.vm-linked-choice').nth(1).click();
+    await settle(page, 1000);
+    expect((await hostState(page)).files['a.md'] === 'In A. Mine.\n', 'trying again did not save');
+  }),
+
+  check('linked: a file with mixed line endings opens read only, a missing one says so', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md) [gone](gone.md)\n', files: { 'a.md': 'One.\r\nTwo.\n' } });
+    await frame.locator('a.markdown-link').nth(1).click();
+    await settle(page, 400);
+    expect((await hostState(page)).toasts.some((toast) => toast.message.includes('gone.md')), 'a missing file said nothing');
+    await frame.locator('a.markdown-link').first().click();
+    const a = await waitForLinked(page, 'Two.');
+    expect(await a.locator('#vm-readonly').isVisible(), 'the file can be edited');
+  }),
+
+  check('links: double-clicking a word in a link selects it and does not open the link', async ({ page, server }) => {
+    const frame = await openFile(page, server, { content: 'See [the long site name](https://example.com/page) now.\n' });
+    await frame.locator('a.markdown-link').first().dblclick();
+    await settle(page, 700);
+    expect((await hostState(page)).opened.length === 0, 'the link opened');
+    expect((await frame.evaluate(() => window.getSelection().toString().trim())) !== '', 'no word was selected');
+  }),
+
+  check('linked: a byte order mark and Windows line endings stay', async ({ page, server }) => {
+    const { linked } = await openLinked(page, server, '\uFEFFIn A.\r\n\r\nEnd.\r\n');
+    await typeAtEndOf(page, linked, 'p', ' Mine.');
+    await settle(page, 2500);
+    expect((await hostState(page)).files['a.md'] === '\uFEFFIn A. Mine.\r\n\r\nEnd.\r\n', `file is ${JSON.stringify((await hostState(page)).files['a.md'])}`);
+  }),
+
+  check('linked: Ctrl+S, leaving the tab, leaving the window and the app asking each save at once', async ({ page, server }) => {
+    const ways = {
+      'Ctrl+S': () => page.keyboard.press('Control+s'),
+      'changing tabs': (frame) => frame.locator('.vm-tab-label').first().click(),
+      'going to another part of the app': () => focusChatBox(page),
+      'the app asking': () => handoff(page),
+    };
+    for (const [name, act] of Object.entries(ways)) {
+      const { frame, linked } = await openLinked(page, server, 'In A.\n');
+      await typeAtEndOf(page, linked, 'p', ' Mine.');
+      await act(frame, linked);
+      // The idle save comes 800 ms after the editor reports a change, so this is before it.
+      await settle(page, 450);
+      expect((await hostState(page)).files['a.md'] === 'In A. Mine.\n', `${name} did not save`);
+    }
+  }),
+
+  check('linked: an outside change never replaces typing that is not saved yet', async ({ page, server }) => {
+    const { frame, linked } = await openLinked(page, server, 'In A.\n');
+    await typeAtEndOf(page, linked, 'p', ' Mine.');
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await frame.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await settle(page, 2500);
+    expect((await linked.locator('.ProseMirror').textContent()).includes('Mine.'), 'the typing is gone from the screen');
+    expect((await hostState(page)).files['a.md'] === 'The agent wrote this.\n', 'the outside change was written over');
+    await frame.locator('.vm-linked-choice').first().click();
+    await waitForLinked(page, 'The agent wrote this.');
+    await settle(page, 1500);
+    const state = await hostState(page);
+    expect(state.writes.length === 0 && state.files['a.md'] === 'The agent wrote this.\n', 'using the version on disk wrote something');
+    expect(!(await frame.locator('.vm-linked-bar').isVisible()), 'the choice stayed');
+    expect(Object.keys(state.storage).every((key) => !key.startsWith('draft.')), 'the draft was left behind');
+  }),
+
+  check('linked: unsaved text comes back after the app reloads the first file', async ({ page, server }) => {
+    const { frame, linked } = await openLinked(page, server, 'In A.\n');
+    await linked.locator('p').first().click();
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Mine.');
+    await frame.locator('.vm-linked-bar').waitFor({ state: 'visible' });
+    await page.keyboard.type(' Later.');
+    await settle(page, 2500);
+    await page.evaluate(() => window.harness.externalChange('[A](a.md) changed\n'));
+    const again = await waitForLinked(page, 'In A. Mine. Later.');
+    const main = again.parentFrame();
+    await main.locator('.vm-tab-label').nth(1).click();
+    expect((await hostState(page)).files['a.md'] === 'The agent wrote this.\n', 'coming back wrote the file');
+    await main.locator('.vm-linked-choice').nth(1).click();
+    await settle(page, 1200);
+    const state = await hostState(page);
+    expect(state.files['a.md'] === 'In A. Mine. Later.\n', `file is ${JSON.stringify(state.files['a.md'])}`);
+    expect(Object.keys(state.storage).every((key) => !key.startsWith('draft.')), 'the draft was left behind');
+  }),
+
+  check('linked: a file reloading after an outside change does not take the keyboard from the chat box', async ({ page, server }) => {
+    await openLinked(page, server, 'In A.\n');
+    await focusChatBox(page);
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    const typed = 'abcdefghij'.repeat(10);
+    await page.keyboard.type(typed, { delay: 70 });
+    await waitForLinked(page, 'The agent wrote this.');
+    expect((await page.locator('#chat').inputValue()) === typed, `the chat box got ${(await page.locator('#chat').inputValue()).length} of ${typed.length} keys`);
+  }),
+
+  check('linked: Ctrl+S and typing while a changed file is loading never write the old text', async ({ page, server }) => {
+    const { frame } = await openLinked(page, server, 'In A.\n');
+    await page.route('**/editor/webview.js', async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await route.continue();
+    });
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await frame.evaluate(() => window.dispatchEvent(new Event('focus')));
+    for (let index = 0; index < 20; index += 1) {
+      await page.keyboard.press('Control+s');
+      await page.keyboard.type('x');
+      await page.waitForTimeout(60);
+    }
+    await waitForLinked(page, 'The agent wrote this.');
+    await settle(page, 2500);
+    expect((await hostState(page)).files['a.md'].includes('The agent wrote this.'), `file is ${JSON.stringify((await hostState(page)).files['a.md'])}`);
+  }),
+
+  check('linked: unsaved text comes back even when the file on disk could not be edited', async ({ page, server }) => {
+    const { frame, linked } = await openLinked(page, server, 'In A.\r\nMore.\r\n');
+    await linked.locator('p').first().click();
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent.\r\nMixed.\n'));
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type(' Mine.');
+    await frame.locator('.vm-linked-bar').waitFor({ state: 'visible' });
+    await settle(page, 2000);
+    await page.evaluate(() => window.harness.externalChange('[A](a.md) changed\n'));
+    const again = await waitForLinked(page, 'Mine.');
+    const main = again.parentFrame();
+    await main.locator('.vm-tab-label').nth(1).click();
+    expect((await main.locator('.vm-linked-bar').textContent()).includes('your unsaved text from'), 'the bar does not say where the text is from');
+    await main.locator('.vm-linked-choice').nth(1).click();
+    await settle(page, 1200);
+    expect((await hostState(page)).files['a.md'] === 'In A.\r\nMore. Mine.\r\n', `file is ${JSON.stringify((await hostState(page)).files['a.md'])}`);
+  }),
+
+  check('linked: slow storage neither loses unsaved text nor keeps a link from opening', async ({ page, server }) => {
+    const { frame, linked } = await openLinked(page, server, `In A.\n\n${'Words and more words. '.repeat(3000)}\n`);
+    await linked.locator('p').first().click();
+    await page.evaluate(() => window.harness.setFile('a.md', 'The agent wrote this.\n'));
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Mine.');
+    await frame.locator('.vm-linked-bar').waitFor({ state: 'visible' });
+    await settle(page, 2500);
+    await page.evaluate(() => { window.harness.state.storageDelay = 600; });
+    await page.evaluate(() => window.harness.externalChange('[A](a.md) changed\n'));
+    await waitForLinked(page, 'In A. Mine.', 30000);
+    // Storage that answers too late: the file opens, and the stored text is left alone.
+    await page.evaluate(() => { window.harness.state.storageDelay = 6000; });
+    const stored = await page.evaluate(() => Object.keys(window.harness.state.storage).filter((key) => key.startsWith('draft.')).length);
+    await page.evaluate(() => window.harness.externalChange('[A](a.md) again\n'));
+    await page.waitForFunction(() => document.querySelector('iframe') !== null);
+    const main = page.frames().find((each) => each.url().includes('/editor/index.html') && !each.url().endsWith('#linked'));
+    await main.locator('a.markdown-link').first().click();
+    const opened = await waitForLinked(page, 'The agent wrote this.', 12000);
+    await typeAtEndOf(page, opened, 'p', ' Next.');
+    await settle(page, 3000);
+    const after = await page.evaluate(() => Object.keys(window.harness.state.storage).filter((key) => key.startsWith('draft.')).length);
+    expect(stored > 1 && after === stored, `${stored} stored pieces became ${after}`);
+  }),
+
+  check('linked: the first file cannot be typed in under an open tab, and can be again after', async ({ page, server }) => {
+    const { frame } = await openLinked(page, server, 'In A.\n');
+    const inert = () => frame.evaluate(() => document.querySelector('.ProseMirror').closest('[inert]') !== null);
+    expect(await inert(), 'the first file can still be typed in');
+    await frame.locator('.vm-tab-close').first().click();
+    await settle(page, 600);
+    expect(!(await inert()), 'the first file stayed locked');
+    await typeAtEndOf(page, frame, 'p', ' more');
+    await settle(page);
+    expect((await save(page)).includes(' more'), 'the first file could not be edited after');
+  }),
+
+  check('linked: Create it again does not write over a file that came back', async ({ page, server }) => {
+    const { frame, linked } = await openLinked(page, server, 'In A.\n');
+    await page.evaluate(() => window.harness.setFile('a.md', null));
+    await typeAtEndOf(page, linked, 'p', ' Mine.');
+    await frame.locator('.vm-linked-bar').waitFor({ state: 'visible' });
+    await page.evaluate(() => window.harness.setFile('a.md', 'Back with new text.\n'));
+    await frame.locator('.vm-linked-choice').nth(1).click();
+    await settle(page, 1000);
+    expect((await hostState(page)).files['a.md'] === 'Back with new text.\n', 'the file that came back was written over');
+    expect((await frame.locator('.vm-linked-bar').textContent()).includes('changed on disk'), 'the bar did not say the file changed');
+  }),
+
+  check('linked: a link clicked after another project opened does not open that project\u2019s file', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await page.evaluate(() => window.harness.setDirectory('D:\\Projects\\other'));
+    await frame.locator('a.markdown-link').first().click();
+    await settle(page, 900);
+    expect((await frame.locator('.vm-tab').count()) === 0, 'a tab opened');
+    expect((await hostState(page)).toasts.some((toast) => toast.message.includes('project')), 'nothing said why');
+  }),
+
+  check('linked: a page in a tab cannot write files, and a read-only one cannot be edited', async ({ page, server }) => {
+    const { linked } = await openLinked(page, server, 'One.\r\nTwo.\n');
+    await linked.evaluate(() => window.parent.postMessage({ channel: 'openchamber.sdk', v: 1, type: 'file-write', id: 'x', payload: { path: 'a.md', content: 'no' } }, '*'));
+    await linked.locator('p').first().click();
+    await page.keyboard.type('Typed');
+    await settle(page, 2000);
+    const state = await hostState(page);
+    expect(!state.log.includes('file-write') && state.files['a.md'] === 'One.\r\nTwo.\n', 'the file was written');
+    expect(!(await linked.locator('.ProseMirror').textContent()).includes('Typed'), 'the text could be edited');
+  }),
+
+  check('links: adding to a picked path in the dialog keeps its folder', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: 'Word\n', files: { 'notes/target.md': '# t' } });
+    await frame.locator('.ProseMirror p').first().dblclick();
+    await frame.locator('.toolbar-button[aria-label^="Insert/edit link"]').click();
+    await frame.locator('#link-mode-file').check();
+    await frame.locator('#link-url-input').fill('target');
+    await frame.locator('.link-dialog-autocomplete-item-file').first().click();
+    await frame.locator('#link-url-input').press('End');
+    await frame.locator('#link-url-input').pressSequentially('#intro');
+    await frame.locator('#link-text-input').click();
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect((await save(page)) === '[Word](./notes/target.md#intro)\n', `saved ${JSON.stringify((await hostState(page)).disk)}`);
+  }),
+
+  check('links: the link dialog opens a file link as a file, and a typed address replaces the old one', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'docs/main.md', content: 'See [the notes](../notes/a.md) now.\n' });
+    await frame.locator('a.markdown-link').first().click({ modifiers: ['Alt'] });
+    await frame.locator('.toolbar-button[aria-label^="Insert/edit link"]').click();
+    expect(await frame.locator('#link-mode-file').isChecked(), 'the dialog did not start on File');
+    expect((await frame.locator('#link-url-input').inputValue()) === '../notes/a.md', 'the path is not shown');
+    await page.screenshot({ path: join(outDir, 'link-dialog.png') });
+    await frame.locator('#link-url-input').fill('../notes/b.md');
+    await frame.locator('#link-text-input').click();
+    await page.keyboard.press('Enter');
+    await settle(page);
+    expect((await save(page)) === 'See [the notes](../notes/b.md) now.\n', `saved ${JSON.stringify((await hostState(page)).disk)}`);
   }),
 
   check('images: a local SVG shows, and a local PNG says why it cannot', async ({ page, server }) => {

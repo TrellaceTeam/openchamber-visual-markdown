@@ -21,6 +21,10 @@
     file: null, // { path, name, readOnly, content }
     disk: '', // what is "on disk"
     files: {}, // other project files by relative path, for file-read / file-stat / file-list
+    mtimes: {}, // when each of them last changed, counted up by one each time
+    writes: [], // every file-write, in order
+    refuseWrites: false,
+    storageDelay: 0,
     dirty: false,
     edited: false,
     changes: 0,
@@ -81,7 +85,7 @@
     return [...names].sort((a, b) => a[0].localeCompare(b[0])).map(([name, kind]) => ({ name, kind }));
   };
 
-  window.addEventListener('message', (event) => {
+  window.addEventListener('message', async (event) => {
     if (event.source !== frame.contentWindow) return;
     const message = event.data;
     if (!message || message.channel !== CHANNEL) return;
@@ -135,13 +139,20 @@
       case 'file-stat': {
         if (badPath(payload.path)) return refuse(id, 'BAD_PATH', 'Bad path.');
         const content = state.files[payload.path];
-        if (content !== undefined) return answer(id, { kind: 'file', size: content.length, mtime: 0 });
+        if (content !== undefined) return answer(id, { kind: 'file', size: content.length, mtime: state.mtimes[payload.path] ?? 0 });
         return answer(id, { kind: listDir(payload.path).length > 0 ? 'directory' : 'missing', size: 0, mtime: 0 });
       }
+      case 'file-write':
+        if (badPath(payload.path)) return refuse(id, 'BAD_PATH', 'Bad path.');
+        if (state.refuseWrites) return refuse(id, 'DENIED', 'Not allowed.');
+        state.writes.push(payload);
+        window.harness.setFile(payload.path, payload.content);
+        return answer(id, { written: true });
       case 'file-list':
         if (badPath(payload.path)) return refuse(id, 'BAD_PATH', 'Bad path.');
         return answer(id, { entries: listDir(payload.path) });
       case 'storage': {
+        if (state.storageDelay > 0) await new Promise((resolve) => setTimeout(resolve, state.storageDelay));
         const store = state.storage;
         state.storageOps.push(`${payload.op}:${payload.key ?? ''}:${payload.scope ?? 'instance'}`);
         if (payload.op === 'get') return answer(id, payload.key in store ? { storage: true, op: 'get', found: true, value: store[payload.key] } : { storage: true, op: 'get', found: false });
@@ -199,6 +210,17 @@
       state.saves += 1;
       post({ type: 'file-saved', payload: { version: result.version } });
       return result.content;
+    },
+    /** Something else, such as an agent, writes or deletes (null) a project file. */
+    setFile(path, content) {
+      if (content === null) delete state.files[path];
+      else state.files[path] = content;
+      state.mtimes[path] = (state.mtimes[path] ?? 0) + 1;
+    },
+    /** The person opens another project while this page stays. */
+    setDirectory(directory) {
+      state.directory = directory;
+      post({ type: 'directory', payload: { directory } });
     },
     /** What the app does when the person switches to the source view. */
     handoff: () => snapshot('handoff').then((result) => result.content),

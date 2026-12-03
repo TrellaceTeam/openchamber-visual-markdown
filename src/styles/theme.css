@@ -180,7 +180,7 @@ body {
   box-sizing: border-box;
   max-width: calc(var(--vm-measure) + 2 * var(--vm-gutter));
   /* Fill the pane below the toolbar, so a click under the last line still lands in the document. */
-  min-height: calc(100vh - var(--vm-toolbar-height, 41px));
+  min-height: calc(100vh - var(--vm-toolbar-height, 41px) - var(--vm-tabs-height, 0px));
   margin: 0 auto;
   padding: 18px var(--vm-gutter) 96px;
 }
@@ -355,10 +355,159 @@ body {
   min-width: 120px;
 }
 
+/* ---------------------------------------------------------------------------------------
+   Tabs for linked files. They show once a link to a Markdown file has been opened.
+   --------------------------------------------------------------------------------------- */
+
+.vm-has-tabs {
+  --vm-tabs-height: 34px;
+  padding-top: var(--vm-tabs-height);
+}
+
+.vm-has-tabs .formatting-toolbar {
+  top: var(--vm-tabs-height);
+}
+
+/* The first file stays where it is under an open linked file, and does not scroll. */
+html:has(> .vm-linked-active) {
+  overflow: hidden;
+}
+
+.vm-tabs {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 100001;
+  display: flex;
+  box-sizing: border-box;
+  height: 34px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--oc-border);
+  background: var(--oc-bg);
+  font: 400 12.5px/1 var(--oc-font, system-ui, sans-serif);
+}
+
+.vm-tab {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 240px;
+  padding-right: 8px;
+  border-bottom: 2px solid transparent;
+  color: var(--oc-muted);
+}
+
+.vm-tab:hover {
+  background: var(--oc-hover);
+}
+
+.vm-tab.active {
+  border-bottom-color: var(--oc-primary);
+  color: var(--oc-fg);
+}
+
+.vm-tab-label,
+.vm-tab-close {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.vm-tab-label {
+  overflow: hidden;
+  height: 100%;
+  padding: 0 6px 0 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vm-tab-close {
+  padding: 3px 5px;
+  border-radius: 4px;
+  font-size: 15px;
+}
+
+.vm-tab-close:hover {
+  background: var(--oc-hover);
+}
+
+/* A dot while a linked file has changes that are not on disk yet. */
+.vm-tab-dot {
+  display: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--oc-muted);
+}
+
+.vm-tab.dirty .vm-tab-dot,
+.vm-tab.problem .vm-tab-dot {
+  display: block;
+}
+
+.vm-tab.problem .vm-tab-dot {
+  background: var(--oc-warning-text);
+}
+
+.vm-linked-bar {
+  position: fixed;
+  inset: 34px 0 auto 0;
+  z-index: 100001;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--oc-border);
+  background: var(--oc-elevated);
+  color: var(--oc-warning-text);
+  font: 400 12.5px/1.4 var(--oc-font, system-ui, sans-serif);
+}
+
+.vm-linked-bar[hidden] {
+  display: none;
+}
+
+.vm-linked-choice {
+  padding: 4px 10px;
+  border: 1px solid var(--oc-border);
+  border-radius: 6px;
+  background: var(--oc-bg);
+  color: var(--oc-fg);
+  font: inherit;
+  cursor: pointer;
+}
+
+/* Hidden with visibility, not display, so a tab keeps its scroll position. */
+.vm-linked-frame {
+  position: fixed;
+  top: 34px;
+  left: 0;
+  z-index: 100000;
+  width: 100%;
+  height: calc(100% - 34px);
+  border: 0;
+  background: var(--oc-bg);
+  visibility: hidden;
+}
+
+.vm-linked-frame.vm-shown {
+  visibility: visible;
+}
+
+.vm-has-bar .vm-linked-frame {
+  top: 74px;
+  height: calc(100% - 74px);
+}
+
 /* Shown at the top right of a file OpenChamber will not save. */
 .vm-readonly-chip {
   position: fixed;
-  top: 10px;
+  top: calc(10px + var(--vm-tabs-height, 0px));
   right: 16px;
   z-index: 90;
   padding: 2px 9px;

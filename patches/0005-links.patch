@@ -1,0 +1,137 @@
+diff --git a/src/webview/editor.ts b/src/webview/editor.ts
+index 4781fdd..c27f2af 100644
+--- a/src/webview/editor.ts
++++ b/src/webview/editor.ts
+@@ -1341,6 +1341,9 @@ function initializeEditor(initialContent: string) {
+     document.addEventListener('keydown', keydownHandler);
+ 
+     // Add link click handler for navigation
++    let pendingLinkClick: number | undefined;
++    // Pressing the mouse again, on the link or anywhere else, calls the first click off.
++    document.addEventListener('mousedown', () => window.clearTimeout(pendingLinkClick), true);
+     const handleLinkClick = (e: MouseEvent) => {
+       const target = e.target as HTMLElement;
+       const link = target.closest('.markdown-link') as HTMLAnchorElement;
+@@ -1358,8 +1361,22 @@ function initializeEditor(initialContent: string) {
+       e.preventDefault();
+       e.stopPropagation();
+ 
+-      // A plain click only places the caret, so the link text stays editable.
+-      if (!shouldOpenLinkFromClick(e)) return;
++      // Changed by Visual Markdown: a plain click follows the link. See utils/linkClick.ts.
++      const hasSelection = (): boolean => window.getSelection()?.isCollapsed === false;
++      window.clearTimeout(pendingLinkClick);
++      if (!shouldOpenLinkFromClick(e, hasSelection())) return;
++      if (e.ctrlKey || e.metaKey) {
++        followLink(href);
++        return;
++      }
++      // A double click selects a word. Wait a moment to see whether this click is the first half.
++      if (e.detail > 1) return;
++      pendingLinkClick = window.setTimeout(() => {
++        if (!hasSelection()) followLink(href);
++      }, 250);
++    };
++
++    const followLink = (href: string): void => {
+ 
+       // External URLs
+       if (href.startsWith('http://') || href.startsWith('https://') || href.startsWith('mailto:')) {
+@@ -1395,9 +1412,6 @@ function initializeEditor(initialContent: string) {
+ 
+       // Detect image files - handle separately
+       if (/\.(png|jpe?g|gif|svg|webp|bmp|ico|tiff?)$/i.test(href)) {
+-        e.preventDefault();
+-        e.stopPropagation();
+-
+         console.log('[MD4H Webview] Image link clicked, sending openImage message');
+         // eslint-disable-next-line @typescript-eslint/no-explicit-any
+         const vscode = (window as any).vscode;
+diff --git a/src/webview/features/linkDialog.ts b/src/webview/features/linkDialog.ts
+index 73e8af8..6cf092e 100644
+--- a/src/webview/features/linkDialog.ts
++++ b/src/webview/features/linkDialog.ts
+@@ -432,8 +432,8 @@ function updateAutocompleteDropdown(
+ 
+         // Store actual path internally
+         actualLinkPath = normalizedPath;
+-        // Show only filename in URL input
+-        urlInput.value = fileResult.filename;
++        // Changed by Visual Markdown: show the whole path, so adding to it keeps the folder.
++        urlInput.value = normalizedPath;
+         closeAutocomplete();
+         urlInput.focus();
+       };
+@@ -996,6 +996,9 @@ export function createLinkDialog(): HTMLElement {
+   });
+ 
+   urlInput.addEventListener('input', () => {
++    // Added by Visual Markdown: typing replaces the stored path. Without this, OK kept the
++    // link's old address when the person typed a new one.
++    if (currentMode !== 'headings') actualLinkPath = null;
+     if (currentMode === 'file') {
+       const query = urlInput.value.trim();
+       if (query.length >= 1) {
+@@ -1106,6 +1109,17 @@ export function createLinkDialog(): HTMLElement {
+   return overlay;
+ }
+ 
++/**
++ * Added by Visual Markdown: whether a link's address is a path to a file, not a web
++ * address, a mail link or a heading in this document.
++ */
++export function isFileTarget(href: string): boolean {
++  const target = href.trim();
++  if (target === '' || target.startsWith('#') || target.startsWith('//')) return false;
++  if (/^www\./i.test(target)) return false;
++  return !/^[a-z][a-z0-9+.-]+:/i.test(target);
++}
++
+ /**
+  * Show the Link Dialog
+  */
+@@ -1165,11 +1179,13 @@ export function showLinkDialog(editor: Editor): void {
+     '#link-filters-container'
+   ) as HTMLElement | null;
+ 
+-  if (modeUrl) modeUrl.checked = true;
+-  if (modeFile) modeFile.checked = false;
++  // Changed by Visual Markdown: a link to a file opens as a file, not as a URL.
++  const isFileLink = isFileTarget(currentUrl);
++  if (modeUrl) modeUrl.checked = !isFileLink;
++  if (modeFile) modeFile.checked = isFileLink;
+   if (modeHeadings) modeHeadings.checked = false;
+ 
+-  updateMode('url', urlInput, filtersContainer);
++  updateMode(isFileLink ? 'file' : 'url', urlInput, filtersContainer);
+ 
+   // Restore URL values if editing existing link (updateMode clears them)
+   if (currentUrl) {
+diff --git a/src/webview/utils/linkClick.ts b/src/webview/utils/linkClick.ts
+index ee47201..cb61c1d 100644
+--- a/src/webview/utils/linkClick.ts
++++ b/src/webview/utils/linkClick.ts
+@@ -7,10 +7,18 @@
+ /**
+  * Whether a click on a link should follow it.
+  *
+- * A link in the editor is also text the user edits, so a plain click only places
+- * the caret. Cmd+click (macOS) or Ctrl+click (Windows, Linux) follows the link,
+- * the same convention VS Code uses for links in source files.
++ * Changed by Visual Markdown: a plain click follows the link, as on a web page. Upstream
++ * asks for Cmd+click or Ctrl+click, which still work. Alt+click places the caret in the
++ * link text, and a click that ends a text selection does not follow the link.
++ *
++ * @param event - the click
++ * @param hasSelection - whether text is selected once the click is done
+  */
+-export function shouldOpenLinkFromClick(event: Pick<MouseEvent, 'metaKey' | 'ctrlKey'>): boolean {
+-  return event.metaKey || event.ctrlKey;
++export function shouldOpenLinkFromClick(
++  event: Pick<MouseEvent, 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>,
++  hasSelection: boolean
++): boolean {
++  // The editor selects the block on a Ctrl+click, so the selection says nothing there.
++  if (event.ctrlKey || event.metaKey) return true;
++  return !event.altKey && !event.shiftKey && !hasSelection;
+ }
