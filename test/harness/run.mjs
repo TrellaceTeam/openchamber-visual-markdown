@@ -6,7 +6,7 @@
 // Each check opens a file in a fresh page. A failure prints what differed and the run exits 1.
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { handoff, hostState, openFile, outDir, packageRoot, save, waitForLinked, withHarness } from './lib.mjs';
+import { handoff, hostState, openFile, outDir, packageRoot, save, waitForEditor, waitForLinked, withHarness } from './lib.mjs';
 import { styleCases } from './style-cases.mjs';
 
 const filter = process.argv[2] ?? '';
@@ -299,7 +299,12 @@ const checks = [
     await settle(page);
     expect((await hostState(page)).dirty === false, 'a read-only file was marked changed');
     expect((await handoff(page)) === content, 'a read-only file changed');
-    expect(await frame.locator('.formatting-toolbar').isHidden(), 'the formatting toolbar shows for a read-only file');
+    // Only the zoom buttons are left on the toolbar, and they work.
+    const shown = await frame.evaluate(() => [...document.querySelectorAll('.formatting-toolbar button')].filter((button) => button.offsetParent !== null).map((button) => button.className));
+    expect(shown.length === 3 && shown.every((name) => name.includes('vm-zoom')), `buttons shown for a read-only file: ${JSON.stringify(shown)}`);
+    await frame.locator('.vm-zoom-in').click();
+    expect((await zoomState(frame)).label === '110%', 'zoom in did nothing in a read-only file');
+    expect((await handoff(page)) === content, 'zooming changed a read-only file');
   }),
 
   check('reload: a change on disk shows up after the app reloads the page', async ({ page, server }) => {
@@ -1057,6 +1062,17 @@ const checks = [
     await settle(page);
     expect((await handoff(page)) === content, 'ticking a box changed a read-only file');
     expect(await frame.locator('#vm-readonly').isVisible(), 'the read-only label is not shown');
+    // Not under the toolbar, which a read-only file now keeps for its zoom buttons.
+    const onTop = await frame.evaluate(() => {
+      const chip = document.querySelector('#vm-readonly');
+      // The label lets clicks through, which hit testing would skip, so not for this look.
+      chip.style.pointerEvents = 'auto';
+      const box = chip.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      chip.style.pointerEvents = '';
+      return hit === chip;
+    });
+    expect(onTop, 'the read-only label is covered');
   }),
 
   check('edit: ticking a task box changes only that line', async ({ page, server }) => {
@@ -1068,7 +1084,126 @@ const checks = [
     const changed = changedLines(content, saved);
     expect(changed.length === 1 && changed[0].after === '* [x] star task', `changed lines: ${JSON.stringify(changed)}`);
   }),
+
+  // --- Zoom --------------------------------------------------------------------------------
+  check('zoom: Ctrl and the wheel make the text bigger and the column wider, and the file is unchanged', async ({ page, server }) => {
+    const content = '# Zoom\n\nSome words to read.\n';
+    const frame = await openFile(page, server, { content });
+    const before = await zoomState(frame);
+    expect(before.label === '100%', `the level showed ${before.label}`);
+    const box = await page.locator('#frame').boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 200);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(120);
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up('Control');
+    await settle(page, 900);
+    const after = await zoomState(frame);
+    expect(after.label === '125%', `the level showed ${after.label}`);
+    expect(Math.abs(after.font - before.font * 1.25) < 0.1, `the text went from ${before.font}px to ${after.font}px`);
+    expect(after.column > before.column + 100, `the column went from ${before.column}px to ${after.column}px`);
+    expect(after.scrollY === 0, `the page scrolled to ${after.scrollY}`);
+    const state = await hostState(page);
+    expect(state.dirty === false, 'zooming marked the file as changed');
+    expect((await handoff(page)) === content, 'zooming changed the text');
+    const kept = Object.values(state.storage.zoom ?? {});
+    expect(kept.length === 1 && kept[0] === 125, `kept ${JSON.stringify(state.storage.zoom)}`);
+    // Back down with the wheel turned the other way.
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, 100);
+    await page.keyboard.up('Control');
+    await settle(page, 300);
+    expect((await zoomState(frame)).label === '110%', 'the wheel turned back did not zoom out');
+  }),
+
+  check('zoom: the line under the pointer stays where it is', async ({ page, server }) => {
+    const content = Array.from({ length: 80 }, (_, index) => `Paragraph number ${index + 1} with a few words in it.`).join('\n\n') + '\n';
+    const frame = await openFile(page, server, { content });
+    await frame.evaluate(() => window.scrollTo(0, 1500));
+    await settle(page, 300);
+    const box = await page.locator('#frame').boundingBox();
+    // The middle of the first paragraph below 400px.
+    const y = await frame.evaluate(() => {
+      const block = [...document.querySelectorAll('.ProseMirror p')].map((p) => p.getBoundingClientRect()).find((rect) => rect.top > 400 && rect.height > 0);
+      return Math.round(block.top + block.height / 2);
+    });
+    const under = () => frame.evaluate((at) => {
+      const hit = document.elementFromPoint(document.querySelector('.ProseMirror').getBoundingClientRect().left + 40, at);
+      const block = hit?.closest('p');
+      return block ? { text: block.textContent, top: block.getBoundingClientRect().top, bottom: block.getBoundingClientRect().bottom } : null;
+    }, y);
+    const before = await under();
+    await page.mouse.move(box.x + box.width / 2, box.y + y);
+    await page.keyboard.down('Control');
+    for (let index = 0; index < 3; index += 1) {
+      await page.mouse.wheel(0, -100);
+      await page.waitForTimeout(120);
+    }
+    await page.keyboard.up('Control');
+    await settle(page, 300);
+    const after = await under();
+    expect((await zoomState(frame)).label === '150%', 'three notches did not give 150%');
+    expect(before && after && before.text === after.text, `the pointer was over ${JSON.stringify(before?.text)} and is now over ${JSON.stringify(after?.text)}`);
+  }),
+
+  check('zoom: the buttons step and go back to 100%, the caret stays, and the level comes back after a reload', async ({ page, server }) => {
+    const frame = await openFile(page, server, { content: '# Zoom\n\nWords here.\n' });
+    await typeAtEndOf(page, frame, 'p', ' typed');
+    for (const button of ['in', 'in']) await frame.locator(`.vm-zoom-${button}`).click();
+    expect((await zoomState(frame)).label === '125%', 'two clicks on zoom in did not give 125%');
+    await page.keyboard.type(' more');
+    await settle(page);
+    expect((await handoff(page)).includes('Words here. typed more'), 'the caret left the document when a zoom button was clicked');
+    await frame.locator('.vm-zoom-level').click();
+    expect((await zoomState(frame)).label === '100%', 'the level button did not go back to 100%');
+    await frame.locator('.vm-zoom-out').click();
+    await save(page);
+    await settle(page, 900);
+    await page.evaluate(() => window.harness.externalChange('# Zoom\n\nWords changed.\n'));
+    const again = await waitForEditor(page);
+    await settle(page, 500);
+    const shown = await zoomState(again);
+    expect(shown.label === '90%' && Math.abs(shown.font - 15 * 0.9) < 0.1, `after the reload: ${JSON.stringify(shown)}`);
+    // Each end stops.
+    for (let index = 0; index < 8; index += 1) await again.locator('.vm-zoom-out').click({ force: true });
+    const smallest = await zoomState(again);
+    expect(smallest.label === '50%' && smallest.outDisabled, `at the small end: ${JSON.stringify(smallest)}`);
+  }),
+
+  check('zoom: a linked tab shows the same size, and a change in either shows in both', async ({ page, server }) => {
+    const frame = await openFile(page, server, { path: 'main.md', content: '[A](a.md)\n', files: { 'a.md': 'In A.\n' } });
+    await frame.locator('.vm-zoom-in').click();
+    await frame.locator('.vm-zoom-in').click();
+    await frame.locator('a.markdown-link').first().click();
+    const linked = await waitForLinked(page, 'In A.');
+    await settle(page, 300);
+    const opened = await zoomState(linked);
+    expect(opened.label === '125%' && Math.abs(opened.font - 15 * 1.25) < 0.1, `the linked tab opened at ${JSON.stringify(opened)}`);
+    await linked.locator('.vm-zoom-in').click();
+    await settle(page, 300);
+    expect((await zoomState(frame)).label === '150%', 'zooming in the linked tab did not reach the first file');
+    await frame.locator('.vm-tab-label').first().click();
+    await frame.locator('.vm-zoom-level').click();
+    await settle(page, 300);
+    expect((await zoomState(linked)).label === '100%', 'zooming in the first file did not reach the linked tab');
+    await settle(page, 600);
+    const kept = Object.values((await hostState(page)).storage.zoom ?? {});
+    expect(kept.length === 1 && kept[0] === 100, `kept ${JSON.stringify(kept)}`);
+    expect((await hostState(page)).writes.length === 0, 'zooming wrote a file');
+  }),
 ];
+
+/** What the zoom looks like in a page: the level shown, the text size and the column width. */
+async function zoomState(frame) {
+  return frame.evaluate(() => ({
+    label: document.querySelector('.vm-zoom-level')?.textContent ?? null,
+    outDisabled: document.querySelector('.vm-zoom-out')?.disabled ?? null,
+    font: Number.parseFloat(getComputedStyle(document.querySelector('.ProseMirror p')).fontSize),
+    column: document.querySelector('.ProseMirror').getBoundingClientRect().width,
+    scrollY: window.scrollY,
+  }));
+}
 
 const selected = checks.filter(({ name }) => name.includes(filter));
 await withHarness(async ({ server, newHost }) => {

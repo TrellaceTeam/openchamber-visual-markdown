@@ -134,8 +134,9 @@ body {
    --------------------------------------------------------------------------------------- */
 
 :root {
-  /* Width of the text column. About a hundred characters a line at the default size. */
-  --vm-measure: 800px;
+  /* Width of the text column. About a hundred characters a line at the default size. It grows
+     with the zoom level (src/shim/zoom.ts sets --vm-zoom), so a line keeps its words. */
+  --vm-measure: calc(800px * var(--vm-zoom, 1));
   --vm-gutter: 32px;
 }
 
@@ -225,6 +226,41 @@ body {
   box-shadow: 0 8px 28px rgb(0 0 0 / 14%);
 }
 
+/* Zoom out, the level, zoom in (src/shim/zoom.ts). The level button goes back to 100%. They sit
+   at the right end of the toolbar's first row, in the margin beside the text column when there
+   is one, so the formatting buttons still line up with the text and stay on one row. */
+.formatting-toolbar {
+  --vm-zoom-room: 124px;
+  padding-right: max(var(--vm-zoom-room), calc((100% - var(--vm-measure)) / 2 - 7px));
+}
+
+.vm-zoom {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.formatting-toolbar .vm-zoom-level {
+  min-width: 42px;
+  font: 500 12px/1 var(--oc-font, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+
+/* A narrow pane wraps the toolbar anyway: the zoom buttons end its last row. */
+@media (max-width: 560px) {
+  .formatting-toolbar {
+    padding-right: 10px;
+  }
+
+  .vm-zoom {
+    position: static;
+    margin-left: auto;
+  }
+}
+
 .toolbar-dropdown-item {
   display: flex;
   align-items: center;
@@ -260,6 +296,12 @@ body {
   border-radius: 8px;
 }
 
+/* Upstream sizes code from the app's font size alone, so it would not follow the zoom. This is
+   the same size at 100%. */
+.markdown-editor pre code {
+  font-size: calc(var(--md-base-size) * 0.95);
+}
+
 .markdown-editor kbd {
   padding: 1px 6px;
   border: 1px solid color-mix(in srgb, var(--oc-fg) 20%, transparent);
@@ -275,8 +317,9 @@ body {
 }
 
 .markdown-editor ul[data-type='taskList'] input[type='checkbox'] {
-  width: 15px;
-  height: 15px;
+  /* Sizes in the document follow the zoom level (src/shim/zoom.ts). */
+  width: calc(15px * var(--vm-zoom, 1));
+  height: calc(15px * var(--vm-zoom, 1));
   margin: 0;
   accent-color: var(--oc-primary);
   vertical-align: -2px;
@@ -305,7 +348,7 @@ body {
   align-items: center;
   gap: 7px;
   box-sizing: border-box;
-  max-width: min(100%, 380px);
+  max-width: min(100%, calc(380px * var(--vm-zoom, 1)));
   min-height: 26px;
   padding: 3px 10px 3px 30px;
   border: 1px dashed color-mix(in srgb, var(--oc-fg) 24%, transparent);
@@ -324,7 +367,7 @@ body {
   max-width: 60%;
   overflow: hidden;
   color: var(--oc-fg);
-  font: 500 12.5px/1.5 var(--oc-font, system-ui, sans-serif);
+  font: 500 calc(12.5px * var(--vm-zoom, 1)) / 1.5 var(--oc-font, system-ui, sans-serif);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -338,7 +381,7 @@ body {
   min-width: 0;
   overflow: hidden;
   color: var(--oc-muted);
-  font: 400 11.5px/1.5 var(--oc-mono, ui-monospace, monospace);
+  font: 400 calc(11.5px * var(--vm-zoom, 1)) / 1.5 var(--oc-mono, ui-monospace, monospace);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -540,7 +583,25 @@ html:has(> .vm-linked-active) {
   display: none !important;
 }
 
-/* A file OpenChamber will not save is read, not edited. */
-.vm-readonly .formatting-toolbar {
+/* A file OpenChamber will not save is read, not edited. Its toolbar keeps only the zoom
+   buttons, lined up with the end of the text, and the label moves to the other end. */
+.vm-readonly .formatting-toolbar > :not(.vm-zoom) {
   display: none !important;
+}
+
+.vm-readonly .formatting-toolbar {
+  padding-right: max(10px, calc((100% - var(--vm-measure)) / 2 - 7px));
+}
+
+.vm-readonly .vm-zoom {
+  position: static;
+  margin-left: auto;
+}
+
+.vm-readonly .vm-readonly-chip {
+  top: calc(4px + var(--vm-tabs-height, 0px));
+  right: auto;
+  left: 16px;
+  /* Above the toolbar it sits on. */
+  z-index: 101;
 }

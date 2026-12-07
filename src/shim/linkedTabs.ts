@@ -20,6 +20,7 @@ import { OPENCHAMBER_SDK_CHANNEL } from '@openchamber/sdk';
 import type { HostReadyContext } from '@openchamber/sdk';
 import { Drafts, type Draft, type DraftPlace, type DraftStore } from './drafts';
 import { decodeFile, encodeFile, type FileShape } from './fileText';
+import { ZOOM_MESSAGE } from './zoom';
 
 /** Messages between this page and the pages in its tabs that are not OpenChamber's. */
 export const LINKED_CHANNEL = 'visual-markdown-linked';
@@ -96,6 +97,10 @@ export interface LinkedTabsHost {
   readonly mainName: () => string;
   /** Whether OpenChamber lets the first file be edited. Linked files follow it. */
   readonly mainReadOnly: () => boolean;
+  /** The zoom level of this page, which every tab shows too (zoom.ts). */
+  readonly zoom: () => number;
+  /** The person zoomed in a tab. Not checked yet. */
+  readonly zoomed: (level: unknown) => void;
 }
 
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -223,6 +228,11 @@ export class LinkedTabs {
   /** The app's theme, language or project changed. */
   contextChanged(): void {
     for (const file of this.files) if (file.started) this.sendReady(file);
+  }
+
+  /** Show every tab but `except` at this zoom level. */
+  shareZoom(level: number, except?: LinkedFile): void {
+    for (const file of this.files) if (file !== except && file.started) this.sendZoom(file, level);
   }
 
   private same(a: string, b: string): boolean {
@@ -688,6 +698,10 @@ export class LinkedTabs {
     file.frame.contentWindow?.postMessage({ channel: OPENCHAMBER_SDK_CHANNEL, v: 1, ...message }, '*');
   }
 
+  private sendZoom(file: LinkedFile, level: number): void {
+    file.frame.contentWindow?.postMessage({ channel: LINKED_CHANNEL, type: ZOOM_MESSAGE, level }, '*');
+  }
+
   private sendReady(file: LinkedFile): void {
     const context = this.host.context();
     if (context) this.post(file, { type: 'ready', payload: context });
@@ -709,6 +723,10 @@ export class LinkedTabs {
     if (!file) return;
     if (message.channel === LINKED_CHANNEL) {
       if (message.type === 'open' && typeof message.path === 'string') void this.open(message.path);
+      if (message.type === ZOOM_MESSAGE && file.started) {
+        this.host.zoomed(message.level);
+        this.shareZoom(this.host.zoom(), file);
+      }
       return;
     }
     if (message.channel === OPENCHAMBER_SDK_CHANNEL) this.answer(file, message);
@@ -726,6 +744,7 @@ export class LinkedTabs {
         type: 'file-open',
         payload: { path: file.path, name: file.name, readOnly: file.readOnly, encoding: 'text', content: file.draft ?? decodeFile(file.raw).text },
       });
+      this.sendZoom(file, this.host.zoom());
       this.render();
       return;
     }

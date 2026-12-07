@@ -14,6 +14,7 @@ Agents write their plans, specs, and notes as Markdown. Visual Markdown shows th
 - **Points the agent at a line.** Put the caret on a line, or select a few, and press the @ button. A reference such as `@docs/plan.md#L10-14` goes into the chat box.
 - **Keeps up with the agent.** When something else changes the file, the document reloads and you stay at the same place.
 - **Follows links.** Click a web link to open it in your browser. Click a link to a Markdown file in the project to open it in a tab, where you can read and edit it. Alt+click puts the caret in the link text. See [Linked files](#linked-files).
+- **Zooms.** Hold Ctrl and turn the mouse wheel, or pinch on a touchpad, to make the document bigger or smaller. The − and + buttons at the right of the toolbar do the same, and the percentage between them goes back to 100%. The text column widens with the text, and the toolbar keeps its size. Each screen keeps its own size, so a file opens at the size you last chose on that screen. Ctrl with + and − still zooms the whole app, as before.
 - **Looks like the app.** It takes the app's theme, fonts, and code colours, in light and dark. Diagrams use the same colours.
 - **Helps you find things.** An outline, find (Ctrl+F), a link dialog that searches the project's files, and an audit that lists links and pictures pointing at files that don't exist.
 

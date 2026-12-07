@@ -22,6 +22,7 @@ import { cleanTarget, documentFolder, hasScheme, resolveProjectPath } from './pa
 import { buildReference } from './reference';
 import type { EditorCheck, LoadedBlock } from './styleMerge';
 import { initialViewState, isEditorViewState, ViewStateKeeper } from './viewState';
+import { Zoom, ZOOM_MESSAGE } from './zoom';
 
 declare const __VM_VERSION__: string;
 declare const __VM_UPSTREAM__: string;
@@ -92,8 +93,32 @@ const linked: LinkedTabs | null =
         },
         mainName: () => file?.name ?? '',
         mainReadOnly: () => file?.readOnly === true,
+        zoom: () => zoom.level,
+        zoomed: (level) => zoom.set(level, { source: 'tab' }),
       })
     : null;
+
+// Ctrl and the wheel, and the zoom buttons on the toolbar (zoom.ts). The page OpenChamber made
+// owns the level. A linked file's page takes it from that page and tells it of changes.
+const zoom = new Zoom({
+  owner: !isLinkedPage,
+  toEditor: (level) => toEditor({ type: 'settingsUpdate', zoom: level }),
+  storage: {
+    get: (key) => host.storage.get(key, storageScope()),
+    set: (key, value) => host.storage.set(key, value, storageScope()),
+  },
+  share: (level) => {
+    if (isLinkedPage) window.parent.postMessage({ channel: LINKED_CHANNEL, type: ZOOM_MESSAGE, level }, '*');
+    else linked?.shareZoom(level);
+  },
+});
+if (isLinkedPage) {
+  // Made before the filter below, which stops the messages it needs.
+  window.addEventListener('message', (event) => {
+    const data = event.data as { channel?: unknown; type?: unknown; level?: unknown } | null;
+    if (event.source === window.parent && data?.channel === LINKED_CHANNEL && data.type === ZOOM_MESSAGE) zoom.set(data.level, { source: 'owner' });
+  });
+}
 
 // The editor listens for `message` on window and trusts whatever arrives, since in VS Code
 // only its own host can post there. Here OpenChamber's messages arrive on the same window,
@@ -204,9 +229,14 @@ const applyTheme = (ready: HostReadyContext): void => {
 (window as unknown as { visualMarkdownMermaidTheme: () => unknown }).visualMarkdownMermaidTheme = () =>
   context ? mermaidThemeFor(context.theme.mode === 'dark' ? 'dark' : 'light', context.theme.tokens as unknown as Record<string, string | undefined>) : null;
 
-const loadTranslations = async (locale: string): Promise<void> => {
+/** The translation file for the app's language, or undefined for English. */
+const translationFor = (locale: string): string | undefined => {
   const key = locale.toLowerCase();
-  const name = TRANSLATIONS[key] ?? TRANSLATIONS[key.split('-')[0]];
+  return TRANSLATIONS[key] ?? TRANSLATIONS[key.split('-')[0]];
+};
+
+const loadTranslations = async (locale: string): Promise<void> => {
+  const name = translationFor(locale);
   let bundle: Record<string, string> = {};
   if (name) {
     try {
@@ -277,12 +307,13 @@ const sendUpdate = (force: boolean): void => {
     showImageHoverOverlay: false,
     paragraphSpacingBefore: 0,
     paragraphSpacingAfter: 0,
-    zoom: 100,
+    zoom: zoom.level,
     typography: resolveTypographySettings({}),
     formattingShortcutsEnabled: true,
     blankLineMode: BLANK_LINE_MODE,
     enableMath: true,
   });
+  zoom.editorStarted();
   // The editor builds itself inside that call the first time, so it exists by now.
   // Ask it how it would write each block, so an edit can keep the file's own style.
   const bridge = (window as unknown as { visualMarkdownEditor?: EditorBridge }).visualMarkdownEditor;
@@ -329,6 +360,7 @@ function adaptToolbar(): void {
   if (toolbarAdapted || !toolbar) return;
   toolbarAdapted = true;
   if (isEditorViewState(viewState)) holdScrollPosition(viewState.scrollTop);
+  zoom.attachToolbar(toolbar, translationFor(context?.locale ?? '') ?? 'en');
 
   // A menu opens to the right of its button. In a narrow pane that can run off the edge,
   // so slide it back in.
@@ -698,9 +730,12 @@ const loadEditor = async (): Promise<void> => {
   if (editorRequested || !context || !doc) return;
   editorRequested = true;
   const id = viewId();
+  const waited = (): Promise<null> => new Promise<null>((resolve) => window.setTimeout(() => resolve(null), VIEW_STATE_WAIT_MS));
   const [stored] = await Promise.all([
-    id === null ? null : Promise.race([views.load(id, doc.version), new Promise<null>((resolve) => window.setTimeout(() => resolve(null), VIEW_STATE_WAIT_MS))]),
+    id === null ? null : Promise.race([views.load(id, doc.version), waited()]),
     loadTranslations(context.locale),
+    // The page opens at this screen's size. A slow answer still applies when it comes.
+    Promise.race([zoom.load(), waited()]),
   ]);
   // Without a saved place the document opens at its top, with the caret there too.
   viewState = stored ?? initialViewState(doc.version);
